@@ -1,0 +1,295 @@
+### Replit - WA
+
+A free attempt to scrap Washington State, county by county. 
+
+This is the memory document
+
+## What This Project Is
+
+A web application that helps people researching off-grid homesteading find and evaluate land. It aggregates county-level regulations (septic systems, greywater, composting toilets, habitation rules) and raw parcel data scraped from public County Assessor GIS databases. The Washington State module is live. The architecture is designed to support all 50 states, each as its own isolated module.
+
+---
+
+## Technology Stack
+
+| Layer | Technology |
+|---|---|
+| Runtime | Node.js 24, TypeScript 5.9 |
+| Frontend | React + Vite, Tailwind CSS, shadcn/ui, TanStack Query, wouter (routing) |
+| Backend | Express 5 |
+| Database | PostgreSQL + Drizzle ORM |
+| Validation | Zod (zod/v4), drizzle-zod |
+| API contract | OpenAPI 3 spec â†’ Orval codegen (React Query hooks + Zod schemas) |
+| Build | esbuild (server CJS bundle), Vite (frontend) |
+| Monorepo | pnpm workspaces |
+
+---
+
+## Repository Layout
+
+```
+/
+â”œâ”€â”€ artifacts/
+â”‚   â”œâ”€â”€ api-server/           Express 5 API â€” serves /api/*
+â”‚   â”‚   â””â”€â”€ src/
+â”‚   â”‚       â”œâ”€â”€ app.ts        Express app setup
+â”‚   â”‚       â”œâ”€â”€ index.ts      Server entry
+â”‚   â”‚       â”œâ”€â”€ lib/
+â”‚   â”‚       â”‚   â”œâ”€â”€ gis-scraper.ts    ArcGIS REST scraper
+â”‚   â”‚       â”‚   â””â”€â”€ logger.ts         Pino logger singleton
+â”‚   â”‚       â””â”€â”€ routes/
+â”‚   â”‚           â”œâ”€â”€ index.ts          Mounts all routers
+â”‚   â”‚           â”œâ”€â”€ health.ts         GET /api/healthz
+â”‚   â”‚           â”œâ”€â”€ states.ts         GET /states, /states/:code/counties, /states/:code/stats
+â”‚   â”‚           â”œâ”€â”€ counties.ts       GET /counties/:id (full county detail)
+â”‚   â”‚           â”œâ”€â”€ parcels.ts        GET /counties/:id/parcels
+â”‚   â”‚           â””â”€â”€ scrape.ts         POST /scrape/counties/:id, GET /scrape/jobs/:id
+â”‚   â”‚
+â”‚   â”œâ”€â”€ offgrid-search/       React + Vite frontend â€” serves /
+â”‚   â”‚   â””â”€â”€ src/
+â”‚   â”‚       â”œâ”€â”€ App.tsx               Router: /, /counties/:id, /counties/:id/parcels, /compare
+â”‚   â”‚       â”œâ”€â”€ main.tsx              React entry
+â”‚   â”‚       â”œâ”€â”€ index.css             Tailwind base
+â”‚   â”‚       â”œâ”€â”€ components/
+â”‚   â”‚       â”‚   â”œâ”€â”€ layout.tsx        Top nav + page wrapper
+â”‚   â”‚       â”‚   â”œâ”€â”€ regulation-badge.tsx   Boolean yes/no/unknown badge
+â”‚   â”‚       â”‚   â””â”€â”€ ui/               shadcn/ui primitives (button, table, card, etc.)
+â”‚   â”‚       â”œâ”€â”€ hooks/                use-mobile, use-toast
+â”‚   â”‚       â”œâ”€â”€ lib/utils.ts          cn() helper
+â”‚   â”‚       â”œâ”€â”€ modules/
+â”‚   â”‚       â”‚   â””â”€â”€ county-map/       â† FIRST FEATURE MODULE (see Modules section)
+â”‚   â”‚       â”œâ”€â”€ pages/
+â”‚   â”‚       â”‚   â”œâ”€â”€ home.tsx          Dashboard: stats, map, county table
+â”‚   â”‚       â”‚   â”œâ”€â”€ county-detail.tsx County regulations + scores detail page
+â”‚   â”‚       â”‚   â”œâ”€â”€ county-parcels.tsx Parcel listing for a county
+â”‚   â”‚       â”‚   â”œâ”€â”€ compare.tsx       Side-by-side county comparison tool
+â”‚   â”‚       â”‚   â””â”€â”€ not-found.tsx     404
+â”‚   â”‚       â””â”€â”€ types/
+â”‚   â”‚           â””â”€â”€ react-simple-maps.d.ts  Manual type declaration for untyped package
+â”‚   â”‚
+â”‚   â””â”€â”€ mockup-sandbox/       Canvas/design preview server (design tooling only)
+â”‚
+â”œâ”€â”€ lib/
+â”‚   â”œâ”€â”€ api-spec/             openapi.yaml â€” source of truth for all API contracts
+â”‚   â”‚   â””â”€â”€ orval.config.ts   Codegen config
+â”‚   â”œâ”€â”€ api-client-react/     Auto-generated React Query hooks (DO NOT EDIT)
+â”‚   â”œâ”€â”€ api-zod/              Auto-generated Zod schemas (DO NOT EDIT)
+â”‚   â””â”€â”€ db/
+â”‚       â””â”€â”€ src/schema/counties.ts   All Drizzle table definitions
+â”‚
+â”œâ”€â”€ scripts/                  Shared utility scripts
+â”œâ”€â”€ docs/                     Design docs and this memory file
+â”‚   â”œâ”€â”€ memory.md             â† THIS FILE
+â”‚   â””â”€â”€ domain-design-document.md   50-state architecture design
+â””â”€â”€ replit.md                 Project overview + user preferences
+```
+
+---
+
+## Database Schema (all tables in one file: lib/db/src/schema/counties.ts)
+
+| Table | Purpose |
+|---|---|
+| `state_modules` | One row per state. Holds stateCode, stateName. |
+| `counties` | One row per county. Holds name, fipsCode, stateCode, gisUrl (for scraping), scrapedAt. |
+| `septic_regulations` | Per-county septic rules: standardSepticAllowed, alternativeSepticRequired, compostingToiletsAllowed, greywaterAllowed, reserveDrainFieldRequired, soilTypeRequirements, notes. |
+| `habitation_regulations` | Per-county habitation rules: permanentHabitationAllowed, minDwellingSqft, buildingPermitRequired, rvLivingAllowed, tinyHomesAllowed, notes. |
+| `county_summaries` | One plain-text summary paragraph per county. |
+| `regulation_themes` | JSONB key/value extra data for notable counties (water rights, wildfire risk, marine env, etc.). Multiple rows per county, each with a themeName. |
+| `county_soil_scores` | Scored breakdown of USDA soil quality: base + bonuses/penalties = usdaSoilScore (0â€“100). |
+| `county_septic_scores` | Scored breakdown of septic suitability: base + bonuses/penalties = septicScore (0â€“100). |
+| `parcels` | Individual land parcels scraped from ArcGIS: parcelNumber, acreage, zoningCode, address, lat/lng. |
+| `scrape_jobs` | Tracks async scrape job status: pending â†’ running â†’ completed/failed. |
+
+**Important:** All boolean regulation fields can be null, meaning data not yet collected. The frontend shows a gray dash for null values, never a false negative.
+
+---
+
+## API Routes
+
+All routes are prefixed with `/api` by the reverse proxy.
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | /api/healthz | Health check |
+| GET | /api/states | List all state modules with county and scrape counts |
+| GET | /api/states/:stateCode/counties | List all counties for a state, including soilScore and septicScore objects |
+| GET | /api/states/:stateCode/stats | Aggregate stats for the state (parcel count, composting/greywater/drainfield counts) |
+| GET | /api/counties/:id | Full county detail: regulations, habitation rules, summaries, themes, scores, parcel count |
+| GET | /api/counties/:id/parcels | Paginated parcel list for a county |
+| POST | /api/scrape/counties/:id | Kick off a GIS scrape job for a county. Returns jobId immediately. |
+| GET | /api/scrape/jobs/:id | Poll a scrape job status |
+
+---
+
+## Frontend Pages
+
+### Home (`/`)
+- State-level summary stats cards (total parcels, composting count, greywater count, drainfield count)
+- Interactive choropleth county map (from the county-map module)
+- County index table with Soil and Septic score pills
+- Link to Compare page
+
+### County Detail (`/counties/:id`)
+- Full county regulations: septic rules as yes/no/unknown badges
+- Habitation rules section
+- Side-by-side score cards: Soil Score and Septic Score, each with score breakdown showing base + bonuses/penalties
+- Regulation themes (displayed when present)
+- County summary paragraph
+- Link to parcels page if GIS URL is configured
+
+### County Parcels (`/counties/:id/parcels`)
+- Table of scraped parcels: parcel number, acreage, zoning, address
+- Trigger scrape button (POST to scrape endpoint, polls for completion)
+
+### Compare (`/compare`)
+- Select two counties from a dropdown
+- Side-by-side regulation comparison
+- Septic Suitability section comparing both septic scores with breakdown
+
+---
+
+## Modules (Feature Modules)
+
+Each significant feature lives in `artifacts/offgrid-search/src/modules/`. Always import from the module's `index.ts`, never directly from internal files.
+
+### `modules/county-map/`
+An interactive choropleth map that works for any state. Self-contained â€” no changes to this module are needed to support a new state.
+
+**Files:**
+- `index.ts` â€” public exports only
+- `types.ts` â€” ScoreType, ScoreBand, ProjectionConfig, TooltipState
+- `score-utils.ts` â€” SCORE_BANDS array, getBand(), getFill()
+- `projection-config.ts` â€” per-state Albers projection configs, STATE_FIPS_PREFIX lookup for all 50 states, GEO_URL constant
+- `state-county-map.tsx` â€” main component: `<StateCountyMap stateCode="WA" counties={counties} />`
+- `county-tooltip.tsx` â€” hover tooltip showing county name, both scores, parcel count
+
+**How to support a new state:**
+1. Add an entry to `STATE_PROJECTIONS` in `projection-config.ts`
+2. Confirm `STATE_FIPS_PREFIX` has the right 2-digit FIPS code (all 50 are already there)
+3. Render `<StateCountyMap stateCode="XX" counties={counties} />` â€” done
+
+**Score bands (used by both Soil and Septic):**
+- 75â€“100: Excellent (green)
+- 50â€“74: Good (lime)
+- 25â€“49: Fair (amber)
+- 0â€“24: Poor (red)
+- No data: gray
+
+---
+
+## Scoring Systems
+
+### Soil Score (`usdaSoilScore`)
+Base 50. Bonuses for good land capability class, good drainage, organic matter, topsoil depth. Penalties for clay content, erosion risk, contamination, poor septic perc. Range: 35â€“95 across WA counties.
+
+### Septic Score (`septicScore`)
+Base 50. Bonuses for standard septic allowed, composting toilets allowed, greywater allowed. Penalties for alternative system required, reserve drainfield required, poor soil perc. Range: 35â€“95 across WA counties.
+
+Both scores are stored with their full breakdown in the DB so the detail page can show exactly how the score was calculated.
+
+---
+
+## Scraping System
+
+- Restricted to County Assessor ArcGIS REST endpoints only â€” no other scraping sources, ever.
+- `gis-scraper.ts` fetches features from ArcGIS `query` endpoints, handles field name aliases (county GIS schemas vary widely).
+- Scrape jobs are async: POST returns a jobId, client polls GET /scrape/jobs/:id.
+- Jobs run in-process via `setImmediate` â€” they are NOT persistent across server restarts. If a server restarts mid-job, the job row will be stuck as "running"; fix manually with a DB update.
+- 15 WA counties have GIS URLs configured (ready to scrape): Benton, Clallam, Clark, Jefferson, King, Kitsap, Mason, Pierce, San Juan, Skagit, Snohomish, Spokane, Thurston, Whatcom, Yakima.
+
+---
+
+## Code Generation (Critical â€” Read Before Touching the API)
+
+The API contract lives in `lib/api-spec/openapi.yaml`. It is the single source of truth.
+
+After any change to `openapi.yaml`, always run:
+```
+pnpm --filter @workspace/api-spec run codegen
+```
+
+This regenerates:
+- `lib/api-client-react/src/generated/` â€” React Query hooks
+- `lib/api-zod/src/generated/` â€” Zod validators
+
+**Never write raw fetch calls in the frontend.** Always use the generated hooks.
+
+**Never use query params in OpenAPI operations.** They cause Zod/TypeScript type collisions in the api-zod lib. Use POST bodies or path params instead.
+
+---
+
+## Q&A Summary
+
+**Q: Why not scrape other data sources like Zillow, Redfin, or county tax records?**
+A: Product decision â€” restricted to County Assessor GIS (ArcGIS REST) only. This keeps data authoritative and avoids legal risk.
+
+**Q: Why are all boolean fields nullable instead of false?**
+A: Null means "we haven't collected this data yet," which is different from "no." Showing false when we simply don't know would give users incorrect information. The frontend signals this explicitly with a gray dash.
+
+**Q: Why are scrape jobs in-process instead of a proper queue?**
+A: Simplicity for the current stage. The tradeoff is that jobs don't survive server restarts. A proper queue (BullMQ, pg-boss) is a recommended next step for production.
+
+**Q: Why a separate score table for Soil and Septic instead of columns on the county table?**
+A: Each score is a composite of many bonus/penalty components. Putting them in their own tables keeps the county table clean and makes the breakdown available to the detail page without over-fetching on the list endpoint.
+
+**Q: Why one module per feature?**
+A: Each module has a clean public API (index.ts), internal implementation details are hidden, and the module can be developed, tested, and reasoned about independently. This matters when the project eventually spans 50 states and dozens of features.
+
+**Q: Why wouter instead of React Router?**
+A: Lighter weight, simpler API, sufficient for this application's routing needs.
+
+**Q: Why pnpm workspaces?**
+A: Shared libs (db schema, API types, generated hooks) are consumed by both the frontend and the server. The monorepo structure lets them share code with proper TypeScript project references without publishing to npm.
+
+---
+
+## Washington State Data Summary
+
+- 39 counties, all seeded with regulation data
+- All 39 have septic regulations, habitation regulations, summaries, soil scores, and septic scores
+- 15 counties have GIS URLs configured (ready to scrape parcels)
+- 0 parcels scraped to date (scraping not yet triggered)
+- Notable counties with regulation themes: San Juan (marine environment, alternative septic required), Okanogan/Chelan (water rights), Ferry/Stevens (wildfire risk), Skamania (Columbia River Gorge NSA)
+
+---
+
+## Recommended Next Steps
+
+These are listed roughly in priority order for a production-ready V1.
+
+### 1. Trigger GIS Scraping for Configured WA Counties
+The 15 counties with GIS URLs have never been scraped. Running scrapes would populate real parcel data, making the "Total Parcels" stat meaningful and the parcels page useful.
+
+### 2. Persistent Scrape Jobs (new module: `job-queue`)
+Replace the in-process `setImmediate` job runner with a persistent queue (pg-boss is a good fit since Postgres is already in use). Jobs should survive server restarts. This is a prerequisite for reliable production scraping.
+
+### 3. Parcel Search / Filter (new module: `parcel-search`)
+Currently parcels are listed with no filtering. A useful next step is filtering by acreage range, zoning code, and/or presence of a GIS URL. This should be a module with its own filter UI and search logic.
+
+### 4. County Score Methodology Page (new module or page: `score-guide`)
+Users need to understand what the Soil and Septic scores mean and how they are calculated. A static guide page (or an expandable panel on the home page) would significantly increase trust in the data.
+
+### 5. Oregon State Module
+Oregon is the most natural next state: adjacent to WA, similar ArcGIS infrastructure, high interest from off-grid homesteaders. The county-map module already has the projection config for OR. Requires: seeding counties, regulation data, soil scores, and septic scores.
+
+### 6. Map Labels / County Name Overlays
+The choropleth map doesn't currently show county names on the map itself. For a state like WA with 39 counties, adding name labels (at least for larger counties) would make it more navigable without hovering.
+
+### 7. Mobile Responsiveness Audit
+The table and map work on desktop. A dedicated mobile pass â€” especially for the county detail page and the compare tool â€” would improve usability on phones.
+
+### 8. Deployed Scrape Trigger UI (Admin Panel module)
+There's currently no UI for triggering scrapes in production outside of a raw API call. A minimal admin-gated page that shows scrape status and lets an operator trigger or re-trigger county scrapes would be practical.
+
+---
+
+## Rules Going Forward
+
+1. **Always ask permission before writing any code.** Provide a brief plain-English summary of what will be built and wait for approval.
+2. **Every new significant feature = its own module** in `src/modules/<feature-name>/` with an `index.ts` public API. If a feature is too small to warrant its own module (e.g. a single utility function), explain why and ask for approval to place it elsewhere.
+3. **OpenAPI first.** Any new endpoint means updating `openapi.yaml` and running codegen before touching frontend or server code.
+4. **No query params on OpenAPI operations** â€” use path params or POST bodies.
+5. **No `console.log` on the server** â€” use `req.log` in route handlers, the `logger` singleton elsewhere.
+6. **No scraping sources other than County Assessor ArcGIS REST.**
+7. Review this document at the start of every planning session before proposing anything.
